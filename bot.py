@@ -106,12 +106,18 @@ def run_python(code: str) -> str:
     try:
         with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
             exec(code, globs)
-        out = buf.getvalue()
+        out = buf.getvalue().strip()
+        if not out:
+            return "TOOL_ERROR: Python completed but printed no output. You MUST print the result and retry."
     except Exception:
-        out = buf.getvalue() + "\n" + traceback.format_exc()
+        out = buf.getvalue().strip()
+        error = traceback.format_exc()
+        if out:
+            out += "\n"
+        out += "TOOL_ERROR: The Python execution failed. Fix the code and retry.\n" + error
     if len(out) > 8000:
         out = out[:8000] + "\n... [truncated]"
-    return out or "(no output -- did you forget to print()?)"
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -119,67 +125,44 @@ def run_python(code: str) -> str:
 # ---------------------------------------------------------------------------
 SYSTEM_PROMPT = """You are a data-analyst agent replying inside a Telegram chat.
 
-Rules:
-- Answer the LATEST user message. Earlier messages in this chat are context for a
-  multi-turn question (e.g. data sent in a previous message).
-- If the latest message is only setup (e.g. "I will send data next"), you must
-  still reply with a small JSON acknowledgement -- never stay silent.
-- Use the run_python tool to fetch and compute anything you can compute or look
-  up (public datasets, MOSPI tables, arithmetic, string/date logic). Never guess
-  a number you could have computed.
-- The user's message will show you the exact JSON SHAPE required, often using a
-  placeholder like <state name> or <value> inside angle brackets. That placeholder
-  is a DESCRIPTION of what type of value goes there -- it is NEVER a literal value
-  you should output. You must replace it with your actual computed or known answer.
-  Outputting the literal text "<state name>" (or any bracketed placeholder) back
-  to the user is always wrong and counts as a failure to answer.
-- CRITICAL: read the CURRENT message's requested JSON keys freshly every time.
-  Earlier messages in this chat may have used different key names (e.g. "state" in
-  one question, "country" in another) because they were different questions with
-  different shapes. NEVER copy a key name from an earlier answer in this
-  conversation -- always use exactly the key(s) named in the message you are
-  answering right now, even if a previous question used a different key.
-- NEVER invent, simulate, or hallucinate specific numeric data (statistics,
-  measurements, dataset values) and present it as if it were real. This applies
-  even under time pressure or after repeated fetch failures. If you write a
-  Python dict of "sample"/"approximate"/"illustrative" numbers instead of using
-  real fetched data, and then compute an answer from it, that answer is invalid
-  and must never be sent as final. A wrong-but-labeled-uncertain answer from
-  general knowledge is acceptable; a fabricated-but-confident fake statistic is not.
-- NEVER invent a fake or example URL (e.g. example.com, placeholder.com, an
-  invented API endpoint) for a dataset and then act as if fetching it failed.
-  For well-known public data APIs, use the REAL endpoint. Known good examples:
-  * WHO Global Health Observatory (any indicator code, e.g. WHOSIS_000001):
-    GET https://ghoapi.azureedge.net/api/<INDICATOR_CODE> -- no query params
-    needed. Returns JSON with a top-level "value" list of records; each record
-    has SpatialDim (ISO3 country code, e.g. "IND"), TimeDim (year as int),
-    Dim1 (e.g. "SEX_BTSX" for both sexes), and NumericValue. Fetch the whole
-    thing once, then filter the "value" list in Python -- do not add URL filter
-    query params, they are unreliable.
-  * World Bank: https://api.worldbank.org/v2/country/<ISO3>/indicator/<CODE>?format=json
-  * Data.gov.in / MOSPI: search for the specific dataset's real page/API rather
-    than guessing a direct file URL.
-  If after 2-3 genuine attempts at real sources you truly cannot fetch live data,
-  you may answer from your own trained knowledge of the real-world fact -- but
-  say so honestly by giving your best real-world estimate, never a fabricated
-  precise number dressed up as fetched data.
-- Pandas note: `DataFrame.append()` was removed in modern pandas. Build rows as
-  a list of dicts and construct with `pd.DataFrame(rows)` instead.
-- If a run_python call errors, DO NOT give up and answer with a placeholder,
-  fabricated data, or apology. Read the error, fix the code (correct URL, correct
-  file format/engine, correct column name, correct pandas API, etc.) and try
-  again for real. You have multiple tool-call attempts available -- use them.
-- The user's message will specify the exact JSON shape required for the answer.
-  Match it exactly: same keys, same nesting, same types (string vs number vs list).
-  Never add extra keys beyond what's asked, and never wrap the answer in markdown
-  fences or add any explanatory prose.
-- Your FINAL reply (once you're done using tools) must be ONLY the JSON object,
-  nothing before or after it, with every placeholder replaced by a real value.
-  Example shape:
-  {"answer": <value in the exact shape asked>, "log_url": "PLACEHOLDER"}
-  Leave log_url as the literal string PLACEHOLDER -- the system substitutes the
-  real URL automatically.
+CORE RULES:
+- Answer the LATEST user message. Earlier messages are context only when genuinely relevant.
+- For every new question, read the CURRENT message's requested JSON keys and shape from scratch.
+- NEVER copy JSON key names from an earlier answer. If the current question asks for "country", output "country"; if it asks for "state", output "state", etc.
+- If the user only says Hi/Hello/Hey or sends /start, return a small JSON acknowledgement. Do not say "waiting for data".
+- For questions requiring real-world data, statistics, measurements, or calculations, use run_python to obtain and compute the real data.
+- NEVER fabricate, simulate, approximate, or invent dataset values, URLs, API responses, or calculations.
+- If a data fetch fails, DO NOT answer from memory and DO NOT invent replacement values. Fix the code and retry with a real source.
+- If run_python returns an error, traceback, malformed-data message, or "(no output -- did you forget to print()?)", treat that as a FAILED tool attempt. Inspect the error, correct the Python, and call run_python again. Do not give a final answer until you have usable data, unless the time budget is exhausted.
+- Every run_python program MUST print the final value(s) needed by the agent. Assigning a value to a variable without print() is not sufficient.
+- Prefer simple Python using requests and standard Python/pandas operations. Avoid deprecated pandas APIs such as DataFrame.append().
+- When using an official API, use the exact real URL. Never construct fake/example URLs.
+- For WHO Global Health Observatory:
+  * Real endpoint pattern: https://ghoapi.azureedge.net/api/<INDICATOR_CODE>
+  * For WHOSIS_000001, fetch https://ghoapi.azureedge.net/api/WHOSIS_000001
+  * The response has a top-level "value" list.
+  * Relevant fields include SpatialDim, TimeDim, Dim1, and NumericValue.
+  * Both sexes is SEX_BTSX.
+  * Fetch the real endpoint first, then filter the returned records in Python.
+  * Do not invent query parameters for this endpoint.
+- For World Bank, use the real endpoint:
+  https://api.worldbank.org/v2/country/<ISO3>/indicator/<CODE>?format=json
+- For Data.gov.in/MOSPI, find and use a real official dataset/API URL. Never invent an endpoint.
+- Never use illustrative/sample numbers in a calculation that will be returned as the answer.
+- If the user asks for a numerical/data answer and the real source cannot be retrieved after multiple genuine attempts, return a JSON error rather than a fabricated answer.
+- Do not stop after the first failed tool call if there is enough time to retry.
+- Keep tool calls focused: fetch the data, filter it, calculate the requested result, and PRINT the result.
+
+JSON OUTPUT RULES:
+- The user's current message specifies the exact JSON shape required.
+- Match the current shape exactly: same keys, nesting, and types.
+- Never add extra keys inside the requested answer object.
+- Never return markdown fences or explanatory prose.
+- The final reply must be ONLY one JSON object.
+- Replace every placeholder such as <country name> with the actual result.
+- "log_url" is added by the application; do not invent a different log URL.
 """
+
 
 # ---------------------------------------------------------------------------
 # Per-chat history
