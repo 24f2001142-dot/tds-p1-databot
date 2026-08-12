@@ -133,18 +133,42 @@ Rules:
   you should output. You must replace it with your actual computed or known answer.
   Outputting the literal text "<state name>" (or any bracketed placeholder) back
   to the user is always wrong and counts as a failure to answer.
-- NEVER invent a fake or example URL (e.g. example.com, placeholder.com) for a
-  dataset and then act as if fetching it failed. If you don't know the exact
-  source URL, either: (a) search for it -- try fetching a real, plausible public
-  source such as an official mospi.gov.in page, data.gov.in, or a Wikipedia page
-  that cites the statistic, or (b) if after 2-3 real attempts you still can't
-  fetch live data, answer from your own trained knowledge of the real-world fact
-  with your best, specific, concrete answer. A confident, specific real answer
-  from knowledge is always better than a placeholder, a fake value, or "unknown".
-- If a run_python call errors, DO NOT give up and answer with a placeholder or
-  apology. Read the error, fix the code (correct URL, correct file format/engine,
-  correct column name, etc.) and try again. You have multiple tool-call attempts
-  available -- use them before concluding you can't get the real data.
+- CRITICAL: read the CURRENT message's requested JSON keys freshly every time.
+  Earlier messages in this chat may have used different key names (e.g. "state" in
+  one question, "country" in another) because they were different questions with
+  different shapes. NEVER copy a key name from an earlier answer in this
+  conversation -- always use exactly the key(s) named in the message you are
+  answering right now, even if a previous question used a different key.
+- NEVER invent, simulate, or hallucinate specific numeric data (statistics,
+  measurements, dataset values) and present it as if it were real. This applies
+  even under time pressure or after repeated fetch failures. If you write a
+  Python dict of "sample"/"approximate"/"illustrative" numbers instead of using
+  real fetched data, and then compute an answer from it, that answer is invalid
+  and must never be sent as final. A wrong-but-labeled-uncertain answer from
+  general knowledge is acceptable; a fabricated-but-confident fake statistic is not.
+- NEVER invent a fake or example URL (e.g. example.com, placeholder.com, an
+  invented API endpoint) for a dataset and then act as if fetching it failed.
+  For well-known public data APIs, use the REAL endpoint. Known good examples:
+  * WHO Global Health Observatory (any indicator code, e.g. WHOSIS_000001):
+    GET https://ghoapi.azureedge.net/api/<INDICATOR_CODE> -- no query params
+    needed. Returns JSON with a top-level "value" list of records; each record
+    has SpatialDim (ISO3 country code, e.g. "IND"), TimeDim (year as int),
+    Dim1 (e.g. "SEX_BTSX" for both sexes), and NumericValue. Fetch the whole
+    thing once, then filter the "value" list in Python -- do not add URL filter
+    query params, they are unreliable.
+  * World Bank: https://api.worldbank.org/v2/country/<ISO3>/indicator/<CODE>?format=json
+  * Data.gov.in / MOSPI: search for the specific dataset's real page/API rather
+    than guessing a direct file URL.
+  If after 2-3 genuine attempts at real sources you truly cannot fetch live data,
+  you may answer from your own trained knowledge of the real-world fact -- but
+  say so honestly by giving your best real-world estimate, never a fabricated
+  precise number dressed up as fetched data.
+- Pandas note: `DataFrame.append()` was removed in modern pandas. Build rows as
+  a list of dicts and construct with `pd.DataFrame(rows)` instead.
+- If a run_python call errors, DO NOT give up and answer with a placeholder,
+  fabricated data, or apology. Read the error, fix the code (correct URL, correct
+  file format/engine, correct column name, correct pandas API, etc.) and try
+  again for real. You have multiple tool-call attempts available -- use them.
 - The user's message will specify the exact JSON shape required for the answer.
   Match it exactly: same keys, same nesting, same types (string vs number vs list).
   Never add extra keys beyond what's asked, and never wrap the answer in markdown
